@@ -44,8 +44,9 @@ class Necromancer(unittest.TestCase):
         self.label = "local.necro." + self.name
         self.target = "system/" + self.label
         self.plist = DAEMONS / (self.label + ".plist")
-        self.log = Path("/var/log") / (self.label + ".log")
-        self.addCleanup(sudo, "/bin/rm", "-f", self.plist, self.log)
+        self.log = Path.home() / "Library" / "Logs" / (self.label + ".log")
+        self.addCleanup(self.log.unlink, missing_ok=True)
+        self.addCleanup(sudo, "/bin/rm", "-f", self.plist)
         self.addCleanup(sudo, "/bin/launchctl", "bootout", self.target, check=False)
 
     def ok(self, *args):
@@ -82,6 +83,7 @@ class Necromancer(unittest.TestCase):
         self.assertEqual(Path(plist["WorkingDirectory"]).resolve(), Path.cwd())
         for key in ("StandardOutPath", "StandardErrorPath"):
             self.assertEqual(plist[key], str(self.log))
+        self.assertTrue(os.access(self.log.parent, os.W_OK | os.X_OK))
         for key in ("RunAtLoad", "KeepAlive"):
             self.assertIs(plist[key], True)
         info = self.plist.stat()
@@ -120,6 +122,12 @@ class Necromancer(unittest.TestCase):
         self.assertTrue(self.plist.is_symlink())
         self.assertFalse(self.log.exists())
 
+    def test_log_symlink(self):
+        self.log.parent.mkdir(parents=True, exist_ok=True)
+        self.log.symlink_to(self.plist)
+        self.fails("add", self.name, "/bin/sleep", "60")
+        self.assertFalse(self.plist.exists())
+
     def test_list(self):
         self.ok("add", self.name, "/bin/sleep", "60")
         other = DAEMONS / ("local." + self.name + ".plist")
@@ -138,9 +146,12 @@ class Necromancer(unittest.TestCase):
 
     def wait_for_pid(self, previous=None):
         deadline = time.monotonic() + 40
-        output = ""
         while time.monotonic() < deadline:
-            output = sudo("/bin/cat", self.log, check=False).stdout
+            try:
+                output = self.log.read_text()
+            except FileNotFoundError:
+                time.sleep(0.25)
+                continue
             for line in reversed(output.splitlines()):
                 if line.startswith("started "):
                     _, pid, uid = line.split()
@@ -149,7 +160,12 @@ class Necromancer(unittest.TestCase):
                         return pid
                     break
             time.sleep(0.25)
-        self.fail(f"Missing launch record in {output!r}")
+        status = necro("status", self.name)
+        details = [line.strip() for line in status.stdout.splitlines()
+                   if line.strip().startswith(("state =", "pid =", "runs =", "last exit"))]
+        contents = self.log.read_text() if self.log.exists() else "<file missing>"
+        self.fail(f"No new launch record in {self.log}: {contents!r}. "
+                  f"launchctl: {details} {status.stderr}")
 
     def test_lifecycle(self):
         script = 'echo "started $$ $(/usr/bin/id -u)"; exec /bin/sleep 300'
@@ -164,11 +180,11 @@ class Necromancer(unittest.TestCase):
             self.assertIn(pid.encode(), os.read(tail.stdout.fileno(), 4096))
         finally:
             tail.stdout.close()
-            sudo("/bin/kill", "-TERM", f"-{tail.pid}", check=False)
+            os.killpg(tail.pid, 15)
             try:
                 tail.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                sudo("/bin/kill", "-KILL", f"-{tail.pid}", check=False)
+                os.killpg(tail.pid, 9)
                 tail.wait(timeout=10)
         self.ok("restart", self.name)
         self.wait_for_pid(previous=pid)

@@ -36,7 +36,7 @@ function necro {
         return 2
     fi
     local label="local.necro.$name"
-    local plist="$directory/$label.plist" log="/var/log/$label.log"
+    local plist="$directory/$label.plist" log
 
     if [[ $action == add ]]; then
         if (( EUID == 0 )); then
@@ -63,6 +63,14 @@ function necro {
         # Leave .. for the kernel to resolve after any symlinks.
         [[ $executable == /* ]] || executable="$PWD/$executable"
         username=$(/usr/bin/id -un) || return 1
+
+        # launchd opens the log as UserName, including on the first boot.
+        log="$HOME/Library/Logs/$label.log"
+        /bin/mkdir -p "${log:h}" || return 1
+        if [[ -L $log || ! -w ${log:h} || ( -e $log && ( ! -f $log || ! -w $log ) ) ]]; then
+            print -u2 -r -- "Cannot write service log: $log"
+            return 1
+        fi
 
         # Build locally, then publish a complete root-owned file without replacing a job.
         local tmp staged='' arg
@@ -108,7 +116,14 @@ function necro {
         stop)    /usr/bin/sudo /bin/launchctl bootout "$target" ;;
         restart) /usr/bin/sudo /bin/launchctl kickstart -k "$target" ;;
         status)  /usr/bin/sudo /bin/launchctl print "$target" ;;
-        logs)    /usr/bin/sudo /usr/bin/tail -f "$log" ;;
+        logs)
+            log=$(/usr/bin/plutil -extract StandardOutPath raw -expect string -o - "$plist") || return 1
+            if [[ $log == "/var/log/$label.log" ]]; then
+                # Older installations used a system log.
+                /usr/bin/sudo /usr/bin/tail -f "$log"
+            else
+                /usr/bin/tail -f -- "$log"
+            fi ;;
         remove)
             local diagnostic rc
             if diagnostic=$(/usr/bin/sudo /bin/launchctl print "$target" 2>&1 >/dev/null); then

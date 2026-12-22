@@ -12,7 +12,7 @@ Download [necromancer.zsh](necromancer.zsh) into `~/.config/necromancer/`.
 ```zsh
 curl -fsSL --create-dirs \
   -o "$HOME/.config/necromancer/necromancer.zsh" \
-  "https://raw.githubusercontent.com/OWNER/REPO/REF/necromancer.zsh"
+  "https://raw.githubusercontent.com/L30dr01d/necromancer/refs/heads/master/necromancer.zsh"
 ```
 
 Add this line to `~/.zshrc` and open a new terminal.
@@ -70,7 +70,12 @@ For `myapp`, the system label is `local.necro.myapp`.
 Its files are
 
 - `/Library/LaunchDaemons/local.necro.myapp.plist`
-- `/var/log/local.necro.myapp.log`
+- `~/Library/Logs/local.necro.myapp.log` in the registering user's home directory
+
+The service creates its log on first launch. Older plists still point to
+`/var/log`, where a regular user may be unable to create the file. To switch
+an existing job to the new location, remove it and add it again from its
+original working directory with the same command and arguments.
 
 ## License
 
