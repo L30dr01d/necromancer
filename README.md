@@ -2,7 +2,7 @@
 
 *Raise your daemons. Keep them alive.*
 
-Manage macOS LaunchDaemons from Zsh. 
+Manage macOS LaunchDaemons from Zsh.
 It needs *no* package manager or Python.
 
 ## Setup
@@ -32,16 +32,16 @@ necro add myapp /usr/local/bin/myapp --port 4000
 necro list
 ```
 
-- The root-owned plist is readable by everyone (0644). 
+- The root-owned plist is readable by everyone (0644).
   Keep passwords and tokens out of command arguments.
   Manage log retention separately.
-- The program runs as the user who added it. 
+- The program runs as the user who added it.
   It gets the saved working directory and launchd's environment.
   It does not source your shell profile.
   Ensure files are accessible at boot and avoid dependencies on a GUI session.
 
 **Adding a service only installs its plist.**
-It starts at the next boot, even before login. 
+It starts at the next boot, even before login.
 To start it now and follow its output, run
 
 ```zsh
@@ -65,17 +65,16 @@ necro status myapp
 
 Names accept ASCII letters, digits, underscores and hyphens.
 Use the exact spelling for named commands.
-Each name is shared across the Mac. 
-For `myapp`, the system label is `local.necro.myapp`. 
+Each name is shared across the Mac.
+For `myapp`, the system label is `local.necro.myapp`.
 Its files are
 
 - `/Library/LaunchDaemons/local.necro.myapp.plist`
-- `~/Library/Logs/local.necro.myapp.log` in the registering user's home directory
+- `./logs/local.necro.myapp.log` in the service's working directory
 
-The service creates its log on first launch. Older plists still point to
-`/var/log`, where a regular user may be unable to create the file. To switch
-an existing job to the new location, remove it and add it again from its
-original working directory with the same command and arguments.
+`necro add` creates the `logs/` folder in the current directory and saves the absolute log path in the plist.
+The service creates the log file on first launch.
+You can run `necro logs myapp` from any directory.
 
 ## License
 

@@ -1,4 +1,5 @@
 """Integration tests for disposable GitHub-hosted macOS runners only."""
+import contextlib
 import os
 import plistlib
 import pwd
@@ -44,8 +45,9 @@ class Necromancer(unittest.TestCase):
         self.label = "local.necro." + self.name
         self.target = "system/" + self.label
         self.plist = DAEMONS / (self.label + ".plist")
-        self.log = Path.home() / "Library" / "Logs" / (self.label + ".log")
-        self.addCleanup(self.log.unlink, missing_ok=True)
+        workdir = self.enterContext(tempfile.TemporaryDirectory(prefix="necro app "))
+        self.enterContext(contextlib.chdir(Path(workdir).resolve()))
+        self.log = Path.cwd() / "logs" / (self.label + ".log")
         self.addCleanup(sudo, "/bin/rm", "-f", self.plist)
         self.addCleanup(sudo, "/bin/launchctl", "bootout", self.target, check=False)
 
@@ -173,7 +175,7 @@ class Necromancer(unittest.TestCase):
         self.ok("start", self.name)
         pid = self.wait_for_pid()
         self.assertIn(self.label, self.ok("status", self.name))
-        tail = subprocess.Popen(command("logs", self.name), stdout=subprocess.PIPE,
+        tail = subprocess.Popen(command("logs", self.name), cwd="/", stdout=subprocess.PIPE,
                                 start_new_session=True)
         try:
             self.assertTrue(select.select([tail.stdout], [], [], 10)[0])

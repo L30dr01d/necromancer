@@ -2,8 +2,7 @@
 function necro {
     emulate -L zsh
     local action=${1-help} name=${2-}
-    local directory=/Library/LaunchDaemons
-    local -a files
+    local directory=/Library/LaunchDaemons file
 
     case $action in
         help|-h|--help)
@@ -14,15 +13,11 @@ function necro {
        necro help'
             return 0 ;;
         list)
-            if (( $# == 1 )); then
-                files=("$directory"/local.*.plist(N))
-                if (( $#files )); then
-                    print -rl -- "${files[@]}"
-                fi
-                return 0
-            fi
-            print -u2 'Usage: necro list'
-            return 2 ;;
+            (( $# == 1 )) || { print -u2 'Usage: necro list'; return 2; }
+            for file in "$directory"/local.*.plist(N); do
+                print -r -- "$file"
+            done
+            return 0 ;;
         add)
             (( $# >= 3 )) || { print -u2 'Usage: necro add NAME EXECUTABLE [ARG ...]'; return 2; }
             shift 2 ;;
@@ -43,7 +38,6 @@ function necro {
             print -u2 'Run necro add as a regular user'
             return 1
         fi
-        local file
         for file in "$directory"/local.necro.*.plist(N); do
             if [[ ${file:l} == ${plist:l} ]]; then
                 print -u2 -r -- "Service already exists: $name"
@@ -64,10 +58,10 @@ function necro {
         [[ $executable == /* ]] || executable="$PWD/$executable"
         username=$(/usr/bin/id -un) || return 1
 
-        # launchd opens the log as UserName, including on the first boot.
-        log="$HOME/Library/Logs/$label.log"
-        /bin/mkdir -p "${log:h}" || return 1
-        if [[ -L $log || ! -w ${log:h} || ( -e $log && ( ! -f $log || ! -w $log ) ) ]]; then
+        local log_dir="$PWD/logs"
+        log="$log_dir/$label.log"
+        /bin/mkdir -p "$log_dir" || return 1
+        if [[ ! -w $log_dir || -L $log || ( -e $log && ( ! -f $log || ! -w $log ) ) ]]; then
             print -u2 -r -- "Cannot write service log: $log"
             return 1
         fi
@@ -118,24 +112,15 @@ function necro {
         status)  /usr/bin/sudo /bin/launchctl print "$target" ;;
         logs)
             log=$(/usr/bin/plutil -extract StandardOutPath raw -expect string -o - "$plist") || return 1
-            if [[ $log == "/var/log/$label.log" ]]; then
-                # Older installations used a system log.
-                /usr/bin/sudo /usr/bin/tail -f "$log"
-            else
-                /usr/bin/tail -f -- "$log"
-            fi ;;
+            /usr/bin/tail -f -- "$log" ;;
         remove)
-            local diagnostic rc
-            if diagnostic=$(/usr/bin/sudo /bin/launchctl print "$target" 2>&1 >/dev/null); then
-                /usr/bin/sudo /bin/launchctl bootout "$target" || return 1
-            else
-                rc=$?
-                # launchctl print returns 113 for a service absent from the domain.
-                if (( rc != 113 )); then
-                    print -u2 -r -- "$diagnostic"
-                    return "$rc"
-                fi
-            fi
+            local diagnostic rc=0
+            diagnostic=$(/usr/bin/sudo /bin/launchctl print "$target" 2>&1) || rc=$?
+            case $rc in
+                0)   /usr/bin/sudo /bin/launchctl bootout "$target" || return 1 ;;
+                113) ;; # Already unloaded
+                *)   print -u2 -r -- "$diagnostic"; return "$rc" ;;
+            esac
             /usr/bin/sudo /bin/rm "$plist" ;;
     esac
 }
