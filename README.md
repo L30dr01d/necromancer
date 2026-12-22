@@ -33,7 +33,7 @@ necro list
 ```
 
 - The root-owned plist is readable by everyone (0644).
-  Keep passwords and tokens out of command arguments.
+  Keep passwords and tokens out of both arguments and environment assignments.
   Manage log retention separately.
 - The program runs as the user who added it.
   It gets the saved working directory and launchd's environment.
@@ -53,7 +53,7 @@ necro status myapp
 
 | Command | Effect |
 | --- | --- |
-| `necro add NAME EXECUTABLE [ARG ...]` | Install a new job. Existing names are never overwritten. |
+| `necro add NAME [KEY=VALUE ...] COMMAND [ARG ...]` | Install a new job. Existing names are never overwritten. |
 | `necro list` | Print full paths matching `/Library/LaunchDaemons/local.*.plist`, including other local jobs, one per line. |
 | `necro start NAME` | Load and start an installed job. |
 | `necro status NAME` | Show launchctl details. An unloaded job returns an error. |

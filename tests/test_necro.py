@@ -72,14 +72,16 @@ class Necromancer(unittest.TestCase):
         self.assertIn("add", self.ok("help"))
         for args in [("list", "extra"), ("bogus",), ("add", self.name),
                      ("add", "../bad", "sleep"), ("add", "", "sleep"),
-                     ("add", self.name, "/"), ("add", self.name, self.name)]:
+                     ("add", self.name, ""), ("add", self.name, "PORT=8090")]:
             self.fails(*args)
         self.assertFalse(self.plist.exists())
 
     def test_install(self):
         self.ok("add", self.name, "sleep", "", "<&>", "a b")
         plist = plistlib.loads(self.plist.read_bytes())
-        self.assertEqual(plist["ProgramArguments"], ["/bin/sleep", "", "<&>", "a b"])
+        self.assertEqual(plist["ProgramArguments"], [
+            "/usr/bin/env", "PATH=" + os.environ["PATH"], "sleep", "", "<&>", "a b"
+        ])
         self.assertEqual(plist["Label"], self.label)
         self.assertEqual(plist["UserName"], pwd.getpwuid(os.getuid()).pw_name)
         self.assertEqual(Path(plist["WorkingDirectory"]).resolve(), Path.cwd())
@@ -107,9 +109,13 @@ class Necromancer(unittest.TestCase):
             worker = root / "real" / "worker"
             worker.symlink_to("/bin/sleep")
             self.ok("add", self.name, root / "link" / ".." / "worker", "60")
-            stored = plistlib.loads(self.plist.read_bytes())["ProgramArguments"][0]
-            self.assertTrue(Path(stored).is_absolute())
-            self.assertTrue(worker.samefile(stored))
+            args = plistlib.loads(self.plist.read_bytes())["ProgramArguments"]
+            self.assertTrue(worker.samefile(args[-2]))
+
+    def test_command_with_environment(self):
+        self.ok("add", self.name, "PORT=8090", "node", "server.mjs")
+        args = plistlib.loads(self.plist.read_bytes())["ProgramArguments"]
+        self.assertEqual(args[2:], ["PORT=8090", "node", "server.mjs"])
 
     def test_malformed_label(self):
         self.ok("add", self.name, "/bin/sleep", "60")
@@ -170,8 +176,9 @@ class Necromancer(unittest.TestCase):
                   f"launchctl: {details} {status.stderr}")
 
     def test_lifecycle(self):
-        script = 'echo "started $$ $(/usr/bin/id -u)"; exec /bin/sleep 300'
-        self.ok("add", self.name, "/bin/sh", "-c", script)
+        script = ('[ "$PORT" = 8090 ] && [ "$TITLE" = "a b" ] || exit 1; '
+                  'echo "started $$ $(/usr/bin/id -u)"; exec /bin/sleep 300')
+        self.ok("add", self.name, "PORT=8090", "TITLE=a b", "sh", "-c", script)
         self.ok("start", self.name)
         pid = self.wait_for_pid()
         self.assertIn(self.label, self.ok("status", self.name))

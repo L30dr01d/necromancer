@@ -7,7 +7,7 @@ function necro {
     case $action in
         help|-h|--help)
             (( $# <= 1 )) || { print -u2 'Usage: necro help'; return 2; }
-            print -r -- 'Usage: necro add NAME EXECUTABLE [ARG ...]
+            print -r -- 'Usage: necro add NAME [KEY=VALUE ...] COMMAND [ARG ...]
        necro start|stop|restart|status|logs|remove NAME
        necro list
        necro help'
@@ -19,7 +19,7 @@ function necro {
             done
             return 0 ;;
         add)
-            (( $# >= 3 )) || { print -u2 'Usage: necro add NAME EXECUTABLE [ARG ...]'; return 2; }
+            (( $# >= 2 )) || { print -u2 'Usage: necro add NAME [KEY=VALUE ...] COMMAND [ARG ...]'; return 2; }
             shift 2 ;;
         start|stop|restart|status|logs|remove)
             (( $# == 2 )) || { print -u2 "Usage: necro $action NAME"; return 2; } ;;
@@ -45,17 +45,17 @@ function necro {
             fi
         done
 
-        local executable=$1 username
-        shift
-        if [[ $executable != */* ]]; then
-            executable=$(whence -p -- "$executable") || executable=''
+        # Let env resolve the command at launch using the registering shell's PATH.
+        local -a assignments=("PATH=$PATH")
+        while (( $# )) && [[ $1 == *=* ]]; do
+            assignments+=("$1")
+            shift
+        done
+        if [[ -z $1 ]]; then
+            print -u2 'Expected a command after the service name and any KEY=VALUE pairs'
+            return 2
         fi
-        if [[ ! -f $executable || ! -x $executable ]]; then
-            print -u2 'Expected an executable file'
-            return 1
-        fi
-        # Leave .. for the kernel to resolve after any symlinks.
-        [[ $executable == /* ]] || executable="$PWD/$executable"
+        local username
         username=$(/usr/bin/id -un) || return 1
 
         local log_dir="$PWD/logs"
@@ -79,7 +79,7 @@ function necro {
             /usr/bin/plutil -insert StandardOutPath -string "$log" "$tmp" || return 1
             /usr/bin/plutil -insert StandardErrorPath -string "$log" "$tmp" || return 1
             /usr/bin/plutil -insert ProgramArguments -array "$tmp" || return 1
-            for arg in "$executable" "$@"; do
+            for arg in /usr/bin/env "${assignments[@]}" "$@"; do
                 /usr/bin/plutil -insert ProgramArguments -string "$arg" -append "$tmp" || return 1
             done
             /usr/bin/plutil -lint -s "$tmp" || return 1
