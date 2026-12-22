@@ -72,3 +72,6 @@ Its files are
 - `/Library/LaunchDaemons/local.necro.myapp.plist`
 - `/var/log/local.necro.myapp.log`
 
+## License
+
+Necromancer is licensed under the [Apache License, Version 2.0](LICENSE).
