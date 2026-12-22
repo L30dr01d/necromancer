@@ -1,0 +1,190 @@
+"""Integration tests for disposable GitHub-hosted macOS runners only."""
+import os
+import plistlib
+import pwd
+import select
+import time
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+
+if not (
+    sys.platform == "darwin"
+    and os.getenv("GITHUB_ACTIONS") == "true"
+    and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
+    and os.getenv("RUNNER_OS") == "macOS"
+):
+    raise RuntimeError("These tests run only in hosted macOS GitHub Actions jobs")
+
+DAEMONS = Path("/Library/LaunchDaemons")
+SCRIPT = Path(__file__).resolve().parents[1] / "necromancer.zsh"
+
+
+def command(*args):
+    return ["/bin/zsh", "-fc", 'source "$1" || exit 99; shift; necro "$@"',
+            "test", SCRIPT, *args]
+
+
+def necro(*args):
+    return subprocess.run(command(*args), capture_output=True, text=True, timeout=30)
+
+
+def sudo(*args, check=True):
+    return subprocess.run(["/usr/bin/sudo", "-n", *args], check=check,
+                          capture_output=True, text=True, timeout=20)
+
+
+class Necromancer(unittest.TestCase):
+    def setUp(self):
+        self.name = "ci_" + uuid.uuid4().hex
+        self.label = "local.necro." + self.name
+        self.target = "system/" + self.label
+        self.plist = DAEMONS / (self.label + ".plist")
+        self.log = Path("/var/log") / (self.label + ".log")
+        self.addCleanup(sudo, "/bin/rm", "-f", self.plist, self.log)
+        self.addCleanup(sudo, "/bin/launchctl", "bootout", self.target, check=False)
+
+    def ok(self, *args):
+        result = necro(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def fails(self, *args):
+        result = necro(*args)
+        self.assertNotIn(result.returncode, (0, 99), result)
+        self.assertTrue(result.stderr)
+
+    def test_shell(self):
+        subprocess.run(["/bin/zsh", "-fc", """
+            setopt shwordsplit
+            before=$(setopt)
+            source "$1" || exit 1
+            necro add && exit 2
+            [[ "$(setopt)" == "$before" ]]
+        """, "test", SCRIPT], check=True, timeout=10)
+        self.assertIn("add", self.ok("help"))
+        for args in [("list", "extra"), ("bogus",), ("add", self.name),
+                     ("add", "../bad", "sleep"), ("add", "", "sleep"),
+                     ("add", self.name, "/"), ("add", self.name, self.name)]:
+            self.fails(*args)
+        self.assertFalse(self.plist.exists())
+
+    def test_install(self):
+        self.ok("add", self.name, "sleep", "", "<&>", "a b")
+        plist = plistlib.loads(self.plist.read_bytes())
+        self.assertEqual(plist["ProgramArguments"], ["/bin/sleep", "", "<&>", "a b"])
+        self.assertEqual(plist["Label"], self.label)
+        self.assertEqual(plist["UserName"], pwd.getpwuid(os.getuid()).pw_name)
+        self.assertEqual(Path(plist["WorkingDirectory"]).resolve(), Path.cwd())
+        for key in ("StandardOutPath", "StandardErrorPath"):
+            self.assertEqual(plist[key], str(self.log))
+        for key in ("RunAtLoad", "KeepAlive"):
+            self.assertIs(plist[key], True)
+        info = self.plist.stat()
+        self.assertEqual((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)),
+                         (0, 0, 0o644))
+        self.assertFalse(self.log.exists())
+        self.assertNotEqual(sudo("/bin/launchctl", "print", self.target,
+                                 check=False).returncode, 0)
+        self.fails("add", self.name, "/usr/bin/true")
+        self.fails("add", self.name.upper(), "/usr/bin/true")
+        self.assertEqual(plistlib.loads(self.plist.read_bytes()), plist)
+
+    def test_relative_executable_through_symlink(self):
+        with tempfile.TemporaryDirectory(dir=".") as tmp:
+            root = Path(os.path.relpath(tmp))
+            child = root / "real" / "child"
+            child.mkdir(parents=True)
+            (root / "link").symlink_to("real/child")
+            worker = root / "real" / "worker"
+            worker.symlink_to("/bin/sleep")
+            self.ok("add", self.name, root / "link" / ".." / "worker", "60")
+            stored = plistlib.loads(self.plist.read_bytes())["ProgramArguments"][0]
+            self.assertTrue(Path(stored).is_absolute())
+            self.assertTrue(worker.samefile(stored))
+
+    def test_malformed_label(self):
+        self.ok("add", self.name, "/bin/sleep", "60")
+        sudo("/usr/bin/plutil", "-replace", "Label", "-string", self.label + "\n",
+             self.plist)
+        self.fails("remove", self.name)
+        self.assertTrue(self.plist.exists())
+
+    def test_symlink(self):
+        sudo("/bin/ln", "-s", self.log, self.plist)
+        self.fails("add", self.name, "sleep")
+        self.assertTrue(self.plist.is_symlink())
+        self.assertFalse(self.log.exists())
+
+    def test_list(self):
+        self.ok("add", self.name, "/bin/sleep", "60")
+        other = DAEMONS / ("local." + self.name + ".plist")
+        self.addCleanup(sudo, "/bin/rm", "-f", other)
+        sudo("/usr/bin/touch", other)
+        expected = sorted(str(p) for p in DAEMONS.glob("local.*.plist"))
+        self.assertEqual(self.ok("list").splitlines(), expected)
+
+    def test_remove_before_start(self):
+        self.ok("add", self.name, "/bin/sleep", "60")
+        self.fails("remove", self.name.upper())
+        self.assertTrue(self.plist.exists())
+        self.ok("remove", self.name)
+        self.assertFalse(self.plist.exists())
+        self.assertFalse(self.log.exists())
+
+    def wait_for_pid(self, previous=None):
+        deadline = time.monotonic() + 40
+        output = ""
+        while time.monotonic() < deadline:
+            output = sudo("/bin/cat", self.log, check=False).stdout
+            for line in reversed(output.splitlines()):
+                if line.startswith("started "):
+                    _, pid, uid = line.split()
+                    self.assertEqual(uid, str(os.getuid()))
+                    if pid != previous:
+                        return pid
+                    break
+            time.sleep(0.25)
+        self.fail(f"Missing launch record in {output!r}")
+
+    def test_lifecycle(self):
+        script = 'echo "started $$ $(/usr/bin/id -u)"; exec /bin/sleep 300'
+        self.ok("add", self.name, "/bin/sh", "-c", script)
+        self.ok("start", self.name)
+        pid = self.wait_for_pid()
+        self.assertIn(self.label, self.ok("status", self.name))
+        tail = subprocess.Popen(command("logs", self.name), stdout=subprocess.PIPE,
+                                start_new_session=True)
+        try:
+            self.assertTrue(select.select([tail.stdout], [], [], 10)[0])
+            self.assertIn(pid.encode(), os.read(tail.stdout.fileno(), 4096))
+        finally:
+            tail.stdout.close()
+            sudo("/bin/kill", "-TERM", f"-{tail.pid}", check=False)
+            try:
+                tail.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                sudo("/bin/kill", "-KILL", f"-{tail.pid}", check=False)
+                tail.wait(timeout=10)
+        self.ok("restart", self.name)
+        self.wait_for_pid(previous=pid)
+        self.ok("stop", self.name)
+        self.assertTrue(self.plist.exists())
+        self.fails("status", self.name)
+        self.ok("start", self.name)
+        self.ok("remove", self.name)
+        self.assertFalse(self.plist.exists())
+        self.assertTrue(self.log.exists())
+        self.assertNotEqual(sudo("/bin/launchctl", "print", self.target,
+                                 check=False).returncode, 0)
+
+    def test_remove_after_stop(self):
+        self.ok("add", self.name, "/bin/sleep", "60")
+        self.ok("start", self.name)
+        self.ok("stop", self.name)
+        self.ok("remove", self.name)
+        self.assertFalse(self.plist.exists())

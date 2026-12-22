@@ -1,0 +1,21 @@
+name: macOS CI
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: /bin/zsh -n necromancer.zsh
+      - run: python3 -m unittest discover -s tests -v
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
